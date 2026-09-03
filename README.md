@@ -696,3 +696,14 @@ For one person on one GPU, llama.cpp is the right tool.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors - the inference engine this guide configures
 - [Qwen2.5-Coder](https://huggingface.co/Qwen) by the Qwen team at Alibaba - the model used in all examples
 - [nixpkgs](https://github.com/NixOS/nixpkgs) contributors - for maintaining the llama.cpp and Python package sets
+---
+
+## Contact
+
+<div align="center">
+  <img src="images/thumbnails/ehcastroh_teach_banner_flower.png" alt="ehcastroh" width="90" style="border-radius: 50%;" />
+
+  <sub>ehcastroh</sub>
+
+  <a href="https://github.com/ehcastroh">GitHub</a> · <a href="https://www.linkedin.com/in/ehcastroh/">LinkedIn</a>
+</div>
