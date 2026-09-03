@@ -2,17 +2,13 @@
 
 A declarative, reproducible setup for local LLM inference on NixOS using
 [llama.cpp](https://github.com/ggml-org/llama.cpp), GPU-accelerated via CUDA and
-managed entirely through Nix flakes.
-
-**What you get at the end:** an OpenAI-compatible inference API running on
-`localhost:8000`, serving a quantized model off your GPU, with every dependency
-declared in version-controlled Nix config - no `pip install`, no containers, no
-imperative state.
-
-**Reference benchmark:** Qwen2.5-Coder-7B (Q4_K_M) on an RTX 4070 (12 GB) reaches
-roughly **95 tokens/second** generation. CPU-only fallback for the same model sits
-around 3-8 tok/s, so that number is also your primary signal that CUDA is actually
-engaged.
+managed entirely through Nix modules. By the end of this guide you will have an
+OpenAI-compatible inference API running on `localhost:8000`, serving a quantized
+model off your GPU, with every dependency declared in version-controlled Nix config
+- no `pip install`, no containers, no imperative state. A reference benchmark:
+Qwen2.5-Coder-7B at Q4_K_M quantization on an RTX 4070 (12 GB VRAM) reaches
+roughly 95 tokens/second. CPU-only fallback for the same model sits around 3-8
+tok/s, making throughput your primary signal that CUDA is actually engaged.
 
 ---
 
@@ -38,33 +34,55 @@ By the end of this guide you will be able to:
 |---|---|
 | `llama-cpp.nix` | NixOS module that installs llama.cpp with CUDA via `.override`. Drop into `nix/` in your config repo and add to `imports`. |
 | `huggingface-cli.nix` | NixOS module that provides the `huggingface-cli` command via `python312Packages.huggingface-hub`. |
-| `llama-server-service.nix` | Optional NixOS module that runs `llama-server` as a hardened, unprivileged systemd service. |
+| `llama-server-service.nix` | Optional NixOS module that runs `llama-server` as a hardened, unprivileged systemd service with restart-on-failure behavior. |
 | `CHEATSHEET.md` | Condensed command reference for setup, model download, server launch, and GPU verification. |
 
 ---
 
-## Table of contents
+## Workflow Diagram
 
-- [Before you start](#before-you-start)
-- [The one mistake that will cost you hours](#the-one-mistake-that-will-cost-you-hours)
-- [Step 1 - Verify your GPU and driver](#step-1--verify-your-gpu-and-driver)
-- [Step 2 - Check disk headroom](#step-2--check-disk-headroom)
-- [Step 3 - Add the llama.cpp module](#step-3--add-the-llamacpp-module)
-- [Step 4 - Add the Hugging Face CLI module](#step-4--add-the-hugging-face-cli-module)
-- [Step 5 - Wire the modules into your config](#step-5--wire-the-modules-into-your-config)
-- [Step 6 - Stage files with git (mandatory for flakes)](#step-6--stage-files-with-git-mandatory-for-flakes)
-- [Step 7 - Rebuild](#step-7--rebuild)
-- [Step 8 - Download a model](#step-8--download-a-model)
-- [Step 9 - Start the server](#step-9--start-the-server)
-- [Step 10 - Confirm GPU acceleration](#step-10--confirm-gpu-acceleration)
-- [Optional - Run as a systemd service](#optional--run-as-a-systemd-service)
-- [Tuning](#tuning)
-- [Troubleshooting](#troubleshooting)
-- [Fast path](#fast-path)
+The setup follows a linear chain from driver verification through declarative
+configuration to a running inference server:
+
+```
+[1] Verify GPU driver          nvidia-smi shows GPU + CUDA version
+        |
+        v
+[2] Check disk headroom        >= 20 GB free (CUDA builds are large)
+        |
+        v
+[3] Add llama-cpp.nix          .override { cudaSupport = true; }
+        |
+        v
+[4] Add huggingface-cli.nix    python312Packages.huggingface-hub
+        |
+        v
+[5] Wire into configuration.nix   add both to `imports`
+        |
+        v
+[6] Stage with git             flakes only see tracked files
+        |
+        v
+[7] nixos-rebuild switch       compiles CUDA build; downloads cached deps
+        |
+        v
+[8] Download GGUF model        huggingface-cli download ... --local-dir ~/models
+        |
+        v
+[9] Start llama-server         -ngl 99 offloads all layers to GPU
+        |
+        v
+[10] Confirm GPU acceleration  VRAM check + API check + tok/s check
+        |
+        v
+[Optional] llama-server-service.nix   systemd managed, restarts on failure
+```
 
 ---
 
-## Before you start
+## Step-by-Step Walkthrough
+
+### Before you start
 
 This guide assumes:
 
@@ -74,9 +92,9 @@ This guide assumes:
   so you almost certainly have it)
 - Comfort with editing `configuration.nix` and running `nixos-rebuild`
 
-If your system is *not* flake-based, the modules here still work - import them
+If your system is not flake-based, the modules here still work - import them
 the same way and rebuild with your usual command. Only the git-staging step
-(Step 6) is flake-specific.
+is flake-specific.
 
 To confirm you're on flakes:
 
@@ -97,7 +115,7 @@ below. Substitute yours throughout.
 
 ---
 
-## The one mistake that will cost you hours
+### The one mistake that will cost you hours
 
 Most guides tell you to enable CUDA like this:
 
@@ -136,7 +154,7 @@ and a 3-hour one that fails.
 
 ---
 
-## Step 1 - Verify your GPU and driver
+### Step 1 - Verify your GPU and driver
 
 ```bash
 nvidia-smi
@@ -161,10 +179,11 @@ quantization levels are realistic for you.
 
 ---
 
-## Step 2 - Check disk headroom
+### Step 2 - Check disk headroom
 
 CUDA-linked builds are large, and Nix keeps every old system generation until you
-explicitly collect garbage.
+explicitly collect garbage. This step prevents a mid-build failure when scratch
+space runs out.
 
 ```bash
 df -h /
@@ -182,30 +201,33 @@ df -h /
 On a system with a few weeks of accumulated generations this routinely frees
 20-30 GB.
 
-> **Note:** `-d` deletes *all* generations except the current one, which removes
+> **Note:** `-d` deletes all generations except the current one, which removes
 > your ability to roll back to them. If you're not confident your current
 > generation is healthy, use `sudo nix-collect-garbage --delete-older-than 7d`
 > instead to keep a recent safety net.
 
 ---
 
-## Step 3 - Add the llama.cpp module
+### Step 3 - Add the llama.cpp module
 
-Create `nix/llama-cpp.nix` in your config repo:
+Create `nix/llama-cpp.nix` in your config repo, or copy it directly from this
+repo. The critical design choice is the `.override` call, which enables CUDA
+only for this package without polluting the hash space of anything else on
+your system.
 
 ```nix
 # nix/llama-cpp.nix
-#
-# Installs llama.cpp with CUDA acceleration.
-#
-# The .override here is the important part: it enables cudaSupport for THIS
-# PACKAGE ONLY. Setting nixpkgs.config.cudaSupport globally would invalidate
-# the binary cache for large unrelated packages (Firefox, onnxruntime, ...)
-# and force them to rebuild from source.
 { pkgs, ... }:
 {
   environment.systemPackages = [
-    (pkgs.llama-cpp.override { cudaSupport = true; })
+    (pkgs.llama-cpp.override {
+      cudaSupport = true;
+
+      # Alternatives if you are not on NVIDIA. Enable at most one:
+      # rocmSupport   = true;   # AMD
+      # vulkanSupport = true;   # vendor-neutral, generally slower than CUDA
+      # metalSupport  = true;   # Apple Silicon (nix-darwin)
+    })
   ];
 }
 ```
@@ -219,12 +241,15 @@ This provides two binaries:
 
 ---
 
-## Step 4 - Add the Hugging Face CLI module
+### Step 4 - Add the Hugging Face CLI module
 
 You need a way to download model weights. The obvious `pkgs.huggingface-cli`
 **does not exist** - the CLI ships inside the Python `huggingface-hub` package.
+This is one of the most common stumbling blocks when setting up model downloads
+on NixOS; the error message (`attribute 'huggingface-cli' missing`) gives no
+hint about where to look.
 
-Confirm what your nixpkgs actually provides:
+Confirm what your nixpkgs revision actually provides:
 
 ```bash
 nix search nixpkgs huggingface
@@ -241,13 +266,6 @@ Create `nix/huggingface-cli.nix`:
 
 ```nix
 # nix/huggingface-cli.nix
-#
-# Provides the `huggingface-cli` command for downloading model weights.
-#
-# Note the attribute path: there is no top-level pkgs.huggingface-cli. The CLI
-# is bundled inside the Python huggingface-hub package, so it must be referenced
-# through a Python package set. Adjust python312 -> python313 if your nixpkgs
-# revision only carries the newer set.
 { pkgs, ... }:
 {
   environment.systemPackages = [
@@ -256,12 +274,16 @@ Create `nix/huggingface-cli.nix`:
 }
 ```
 
+If `python312Packages` is absent on your nixpkgs revision, `python313Packages`
+ships the same CLI and works identically.
+
 ---
 
-## Step 5 - Wire the modules into your config
+### Step 5 - Wire the modules into your config
 
-A `.nix` file that isn't imported does nothing. Add both to the `imports` list in
-your `configuration.nix`:
+A `.nix` file that isn't imported does nothing. The NixOS module system only
+evaluates files reachable through the `imports` chain starting from your
+`configuration.nix`. Add both to the `imports` list:
 
 ```nix
   imports = [
@@ -281,17 +303,16 @@ grep -n -A5 "imports" configuration.nix
 
 ---
 
-## Step 6 - Stage files with git (mandatory for flakes)
+### Step 6 - Stage files with git (mandatory for flakes)
 
 **Flakes only see files tracked by git.** A new file that exists on disk but is
-untracked is invisible to the evaluator, and you get this bewildering error:
+untracked is invisible to the evaluator. This produces a confusing error because
+the file plainly does exist on disk - Nix isn't lying, it's building from a
+filtered copy of the git tree:
 
 ```
 error: path '/nix/store/...-source/nix/llama-cpp.nix' does not exist
 ```
-
-The file plainly does exist. Nix isn't lying, it's just building from a filtered
-copy of the git tree.
 
 ```bash
 git add nix/llama-cpp.nix nix/huggingface-cli.nix configuration.nix
@@ -309,7 +330,7 @@ git commit -m "Add llama.cpp with CUDA and huggingface-cli"
 
 ---
 
-## Step 7 - Rebuild
+### Step 7 - Rebuild
 
 ```bash
 sudo nixos-rebuild switch --flake ~/Projects/dotfiles#nixos
@@ -338,18 +359,19 @@ nixos-rebuild list-generations | tail -3
 /run/current-system/sw/bin/huggingface-cli
 ```
 
-and a generation whose build date is *just now*, marked `Current: True`.
+and a generation whose build date is just now, marked `Current: True`.
 
 > If `which` returns nothing but the build reported success, you're likely
 > looking at a stale shell. Run `hash -r` or `exec $SHELL` and check again.
 
 ---
 
-## Step 8 - Download a model
+### Step 8 - Download a model
 
 llama.cpp uses **GGUF** format. This is a different quantization ecosystem from
 the safetensors/AWQ/GPTQ files used by vLLM and Transformers - you cannot feed
-those to llama.cpp directly.
+those to llama.cpp directly. Selecting the right quantization level is the
+primary VRAM-vs-quality trade-off in local inference.
 
 ```bash
 mkdir -p ~/models
@@ -370,7 +392,7 @@ huggingface-cli download Qwen/Qwen2.5-Coder-7B-Instruct-GGUF \
 ls -lh ~/models/
 ```
 
-### Choosing a quantization
+#### Choosing a quantization
 
 | Quant | Relative size | Notes |
 |---|---|---|
@@ -384,7 +406,12 @@ window. A 7B at Q8_0 does not.
 
 ---
 
-## Step 9 - Start the server
+### Step 9 - Start the server
+
+The `-ngl` flag is the most important one. Without it, llama.cpp defaults to
+CPU inference regardless of how the build was configured. Setting it to `99` is
+shorthand for "offload as many layers as fit in VRAM," which on a 7B model with
+12 GB available means all of them.
 
 ```bash
 llama-server \
@@ -397,7 +424,7 @@ llama-server \
 | Flag | Meaning |
 |---|---|
 | `-m` | Path to the GGUF file |
-| `-ngl 99` | Offload this many layers to GPU. `99` is shorthand for "all of them" - llama.cpp offloads as many as fit. **This flag is what makes it fast.** |
+| `-ngl 99` | Offload this many layers to GPU. `99` means "all that fit." This flag is what makes it fast. |
 | `-c 8192` | Context window in tokens |
 | `--port 8000` | Listen port |
 
@@ -410,16 +437,16 @@ Watch for a line resembling:
 llm_load_tensors: offloaded 29/29 layers to GPU
 ```
 
-If it says `offloaded 0/29`, CUDA is not working - see
-[Troubleshooting](#troubleshooting).
+If it says `offloaded 0/29`, CUDA is not working - see the Troubleshooting
+section below.
 
 ---
 
-## Step 10 - Confirm GPU acceleration
+### Step 10 - Confirm GPU acceleration
 
 Three independent checks. Do all three; each catches something the others miss.
 
-### Check A - the process holds VRAM
+#### Check A - the process holds VRAM
 
 In a second terminal, while the server is running:
 
@@ -438,7 +465,7 @@ memory allocated.
 
 **Failure signal:** no `llama-server` process listed, or near-zero memory used.
 
-### Check B - the API responds
+#### Check B - the API responds
 
 ```bash
 curl http://localhost:8000/v1/chat/completions \
@@ -449,7 +476,7 @@ curl http://localhost:8000/v1/chat/completions \
 **Expected:** a JSON body containing a coherent code answer under
 `choices[0].message.content`.
 
-### Check C - the throughput number (the decisive one)
+#### Check C - the throughput number (the decisive one)
 
 The same response carries a `timings` object:
 
@@ -462,16 +489,14 @@ The same response carries a `timings` object:
 }
 ```
 
-`predicted_per_second` is generation speed.
+`predicted_per_second` is generation speed. This is the check that catches the
+nastiest failure mode: llama.cpp silently falling back to CPU. It produces
+perfectly correct output, just very slowly, and nothing errors out to tell you.
 
 | Observed | Verdict |
 |---|---|
 | **50-150+ tok/s** (7B, consumer GPU) | GPU acceleration is working |
 | **3-10 tok/s** | Running on CPU - CUDA is not engaged |
-
-This is the check that catches the nastiest failure mode: llama.cpp silently
-falling back to CPU. It produces perfectly correct output, just very slowly, and
-nothing errors out to tell you.
 
 To extract just that number:
 
@@ -484,13 +509,27 @@ curl -s http://localhost:8000/v1/chat/completions \
 
 ---
 
-## Optional - Run as a systemd service
+### Optional - Run as a systemd service
 
 Running `llama-server` by hand in a terminal is fine while tuning. Once settled,
 promote it to a managed service so it survives reboots and restarts on failure.
+The provided `llama-server-service.nix` creates a dedicated unprivileged system
+user (`llama-cpp`), applies systemd hardening options, and sets a 300-second
+startup timeout to accommodate the several-GB model load from disk.
 
-See [`nix/llama-server-service.nix`](nix/llama-server-service.nix) in this repo.
-Import it the same way as the other modules, adjust the model path, rebuild, then:
+See [`llama-server-service.nix`](llama-server-service.nix) in this repo.
+Import it the same way as the other modules, edit the `modelPath` variable to
+point at your downloaded `.gguf`, place the file in
+`/var/lib/llama-cpp/models/` and set ownership, then rebuild:
+
+```bash
+sudo mkdir -p /var/lib/llama-cpp/models
+sudo cp ~/models/your-model.gguf /var/lib/llama-cpp/models/
+sudo chown -R llama-cpp:llama-cpp /var/lib/llama-cpp
+sudo nixos-rebuild switch --flake .#$(hostname)
+```
+
+Verify:
 
 ```bash
 systemctl status llama-server
@@ -499,13 +538,13 @@ journalctl -u llama-server -f
 
 **Expected:** `active (running)`, and logs showing CUDA layer offload.
 
-The service listens on `127.0.0.1` only. Do not bind it to `0.0.0.0` unless you
-have deliberately decided to expose an unauthenticated inference endpoint to your
-network.
+The service binds to `127.0.0.1` only. Do not change the host to `0.0.0.0`
+unless you have deliberately decided to expose an unauthenticated inference
+endpoint to your network.
 
 ---
 
-## Tuning
+### Tuning
 
 **Context length (`-c`).** Larger context consumes more VRAM for the KV cache.
 If you hit out-of-memory at startup, reduce this before reducing model size -
@@ -527,9 +566,9 @@ supported hardware. Worth benchmarking on your setup - measure
 
 ---
 
-## Troubleshooting
+### Troubleshooting
 
-### `error: path '/nix/store/...-source/nix/llama-cpp.nix' does not exist`
+#### `error: path '/nix/store/...-source/nix/llama-cpp.nix' does not exist`
 
 The file is untracked by git. Flakes build from the git tree, not the working
 directory.
@@ -538,7 +577,7 @@ directory.
 git add nix/
 ```
 
-### `error: attribute 'X' missing`
+#### `error: attribute 'X' missing`
 
 The package name you used doesn't exist in your nixpkgs revision. Find the real
 one:
@@ -549,7 +588,7 @@ nix search nixpkgs <keyword>
 
 This is exactly why `huggingface-cli` needs the `python312Packages.` prefix.
 
-### `No space left on device` during a build
+#### `No space left on device` during a build
 
 Two possibilities:
 
@@ -561,7 +600,7 @@ Two possibilities:
 
 2. **Genuinely out of disk.** `df -h /`, then `sudo nix-collect-garbage -d`.
 
-### `virtual memory exhausted` during a build
+#### `virtual memory exhausted` during a build
 
 Peak build memory exceeded RAM + swap. Reduce build parallelism:
 
@@ -572,14 +611,12 @@ sudo nixos-rebuild switch --flake .#hostname --cores 2 --max-jobs 1
 Also close memory-heavy applications first - a browser with many tabs can hold
 several GB, which competes directly with the build.
 
-Check what's actually consuming memory:
-
 ```bash
 free -h
 ps aux --sort=-%mem | head -15
 ```
 
-### A package you removed keeps rebuilding
+#### A package you removed keeps rebuilding
 
 Your running system may predate the change. Compare the config against the
 active generation:
@@ -593,7 +630,7 @@ git log --oneline -3
 If the config is correct but the current generation predates the commit, just
 rebuild again.
 
-### `llama-server` starts but is slow (single-digit tok/s)
+#### `llama-server` starts but is slow (single-digit tok/s)
 
 CUDA isn't engaged. In order:
 
@@ -605,79 +642,120 @@ CUDA isn't engaged. In order:
 3. Confirm `nvidia-smi` works and shows the driver.
 4. Check the startup logs for `offloaded N/N layers to GPU`.
 
-### Server won't start: out of memory on the GPU
+#### Server won't start: out of memory on the GPU
 
 The model plus KV cache exceeds VRAM. In order of preference: lower `-c`, use a
 smaller quant, lower `-ngl`, or use a smaller model.
 
 ---
 
-## Fast path
+## How to Run
 
-If you just want the result and trust the reasoning above:
+Complete reproduction from a clean clone of this repo.
+
+**Prerequisites:** NixOS with flakes enabled, NVIDIA GPU with proprietary drivers,
+`nixpkgs.config.allowUnfree = true`.
 
 ```bash
-# From your flake config repo root
-curl -O https://raw.githubusercontent.com/ehcastroh-teach/Local_Llama/main/llama-cpp.nix \
-     -O https://raw.githubusercontent.com/ehcastroh-teach/Local_Llama/main/huggingface-cli.nix
-mkdir -p nix && mv llama-cpp.nix huggingface-cli.nix nix/
+# Clone this repo to get the .nix files
+git clone https://github.com/ehcastroh-teach/Local_Llama.git
+cd Local_Llama
 
-# Add to imports in configuration.nix:
-#   ./nix/llama-cpp.nix
-#   ./nix/huggingface-cli.nix
+# Copy the modules into your NixOS config repo
+# (adjust the target path to match your setup)
+mkdir -p ~/Projects/dotfiles/nix
+cp llama-cpp.nix huggingface-cli.nix ~/Projects/dotfiles/nix/
+```
 
-git add nix/ configuration.nix
+Add both to `imports` in your `configuration.nix`:
+
+```nix
+imports = [
+  ./hardware-configuration.nix
+  ./nix/llama-cpp.nix
+  ./nix/huggingface-cli.nix
+];
+```
+
+```bash
+# Stage (mandatory for flakes)
+cd ~/Projects/dotfiles
+git add nix/llama-cpp.nix nix/huggingface-cli.nix configuration.nix
+
+# Rebuild (substitute your flake path and hostname)
 sudo nixos-rebuild switch --flake .#$(hostname)
 
+# Download a model
 mkdir -p ~/models
 huggingface-cli download Qwen/Qwen2.5-Coder-7B-Instruct-GGUF \
   qwen2.5-coder-7b-instruct-q4_k_m.gguf --local-dir ~/models
 
-llama-server -m ~/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf -ngl 99 -c 8192 --port 8000
+# Start the server
+llama-server \
+  -m ~/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf \
+  -ngl 99 \
+  -c 8192 \
+  --port 8000
+
+# Verify GPU acceleration (in a second terminal)
+curl -s http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"hello"}]}' \
+  | grep -o '"predicted_per_second":[0-9.]*'
 ```
 
-Then run the three checks in [Step 10](#step-10--confirm-gpu-acceleration).
-
----
-
-## Why not Ollama / vLLM?
-
-**Ollama** is a wrapper around llama.cpp. It's easier to start with, but the
-abstraction hides the tuning surface, and the NixOS module pulls a heavier CUDA
-dependency chain (cuDNN, NCCL) than llama.cpp needs. Running llama.cpp directly
-gives you the same engine with full control and a smaller build.
-
-**vLLM** is built for high-throughput concurrent serving with PagedAttention. It
-is genuinely better than llama.cpp at serving many simultaneous requests - and
-largely wasted on a single-user, single-consumer-GPU setup, where its VRAM
-overhead works against you. It's also awkward to package natively on NixOS; if
-you want vLLM, a container is the path of least resistance.
-
-For one person on one GPU, llama.cpp is the right tool.
+Expected throughput: 50-150+ tok/s on a consumer NVIDIA GPU with a 7B model.
 
 ---
 
 ## Key Concepts Glossary
 
-**GGUF** - A binary file format for quantized language models, used natively by llama.cpp. Not compatible with safetensors, AWQ, or GPTQ files used by vLLM and Transformers.
+**GGUF** - A binary file format for quantized language models, used natively by
+llama.cpp. Not compatible with safetensors, AWQ, or GPTQ files used by vLLM and
+Transformers.
 
-**Quantization** - A technique for reducing model size and memory footprint by representing weights at lower numerical precision (e.g., 4-bit integers instead of 32-bit floats), with a controlled trade-off in output quality.
+**Quantization** - A technique for reducing model size and memory footprint by
+representing weights at lower numerical precision (e.g., 4-bit integers instead
+of 32-bit floats), with a controlled trade-off in output quality.
 
-**Q4_K_M** - A specific quantization scheme within GGUF: 4-bit weights using the K-quant method, medium variant. A practical default balancing size and quality for consumer GPUs.
+**Q4_K_M** - A specific quantization scheme within GGUF: 4-bit weights using the
+K-quant method, medium variant. A practical default balancing size and quality
+for consumer GPUs.
 
-**Nix flake** - A reproducible Nix project format where all inputs (nixpkgs revision, other flakes) are pinned in a `flake.lock` file. Flake evaluation only sees git-tracked files.
+**Nix flake** - A reproducible Nix project format where all inputs (nixpkgs
+revision, other flakes) are pinned in a `flake.lock` file. Flake evaluation only
+sees git-tracked files.
 
-**`.override`** - A Nix mechanism for changing build-time parameters of a single package without affecting how the rest of the nixpkgs package set evaluates. Used here to enable `cudaSupport` only for llama.cpp.
+**`.override`** - A Nix mechanism for changing build-time parameters of a single
+package without affecting how the rest of the nixpkgs package set evaluates. Used
+here to enable `cudaSupport` only for llama.cpp.
 
-**Derivation hash** - A unique identifier Nix computes for a package based on all its inputs. Changing any input (including a global flag like `cudaSupport`) changes the hash, which breaks binary cache lookups and forces a local build.
+**Derivation hash** - A unique identifier Nix computes for a package based on all
+its inputs. Changing any input (including a global flag like `cudaSupport`) changes
+the hash, which breaks binary cache lookups and forces a local build.
 
-**Binary cache** - A server (cache.nixos.org by default) that stores pre-built Nix packages. A cache hit means the package is downloaded rather than compiled from source. Global `cudaSupport` breaks cache hits for any package with a CUDA-aware build recipe.
+**Binary cache** - A server (cache.nixos.org by default) that stores pre-built Nix
+packages. A cache hit means the package is downloaded rather than compiled from
+source. Global `cudaSupport` breaks cache hits for any package with a CUDA-aware
+build recipe.
 
-**KV cache** - The key-value attention cache that llama.cpp allocates in VRAM at startup, sized proportionally to the context window (`-c`). Reducing context length is the fastest way to recover VRAM if a model doesn't fit.
+**KV cache** - The key-value attention cache that llama.cpp allocates in VRAM at
+startup, sized proportionally to the context window (`-c`). Reducing context length
+is the fastest way to recover VRAM if a model doesn't fit.
 
-**Layer offload (`-ngl`)** - Tells llama.cpp how many transformer layers to place on the GPU. `99` means "as many as fit." Each layer held on the GPU avoids a CPU-GPU transfer per forward pass, which is why partial offload is still much faster than pure CPU.
+**Layer offload (`-ngl`)** - Tells llama.cpp how many transformer layers to place
+on the GPU. `99` means "as many as fit." Each layer held on the GPU avoids a
+CPU-GPU transfer per forward pass, which is why partial offload is still much
+faster than pure CPU.
 
-**OpenAI-compatible API** - The HTTP interface `llama-server` exposes. Any client that speaks the OpenAI chat completions format (`/v1/chat/completions`) works without modification against a local llama-server instance.
+**OpenAI-compatible API** - The HTTP interface `llama-server` exposes. Any client
+that speaks the OpenAI chat completions format (`/v1/chat/completions`) works
+without modification against a local llama-server instance.
+
+**systemd hardening** - A set of `serviceConfig` options (NoNewPrivileges,
+ProtectSystem, PrivateTmp, etc.) that restrict what a service can do on the host.
+The provided service module applies these while relaxing device isolation, which
+the NVIDIA driver requires.
 
 ---
 
@@ -696,6 +774,7 @@ For one person on one GPU, llama.cpp is the right tool.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors - the inference engine this guide configures
 - [Qwen2.5-Coder](https://huggingface.co/Qwen) by the Qwen team at Alibaba - the model used in all examples
 - [nixpkgs](https://github.com/NixOS/nixpkgs) contributors - for maintaining the llama.cpp and Python package sets
+
 ---
 
 ## Contact
