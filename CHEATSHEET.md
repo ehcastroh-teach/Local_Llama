@@ -1,4 +1,4 @@
-# llama.cpp on NixOS — cheatsheet
+# llama.cpp on NixOS - cheatsheet
 
 Condensed reference. Full explanations in [README.md](README.md).
 
@@ -38,7 +38,7 @@ huggingface-cli download Qwen/Qwen2.5-Coder-7B-Instruct-GGUF \
 ls -lh ~/models/
 ```
 
-Verify the exact filename on the repo's Files tab first — quant naming varies.
+Verify the exact filename on the repo's Files tab first - quant naming varies.
 
 ## Run
 
@@ -71,14 +71,14 @@ curl -s http://localhost:8000/v1/chat/completions \
 | tok/s (7B, consumer GPU) | Verdict |
 |---|---|
 | 50–150+ | GPU working |
-| 3–10 | CPU fallback — CUDA not engaged |
+| 3-10 | CPU fallback - CUDA not engaged |
 
 ## Flags
 
 | Flag | Meaning |
 |---|---|
 | `-m` | GGUF file path |
-| `-ngl 99` | Offload all layers to GPU — **required for speed** |
+| `-ngl 99` | Offload all layers to GPU - **required for speed** |
 | `-c 8192` | Context window (tokens) |
 | `--port 8000` | Listen port |
 | `-np N` | Parallel request slots |
@@ -98,9 +98,9 @@ curl -s http://localhost:8000/v1/chat/completions \
 ## The cardinal rule
 
 ```nix
-# NO — rebuilds Firefox, onnxruntime, etc. from source
+# NO - rebuilds Firefox, onnxruntime, etc. from source
 nixpkgs.config.cudaSupport = true;
 
-# YES — scoped to one package
+# YES - scoped to one package
 (pkgs.llama-cpp.override { cudaSupport = true; })
 ```

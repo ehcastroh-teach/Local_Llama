@@ -8,7 +8,7 @@
 #   3. If you use flakes: `git add nix/huggingface-cli.nix`.
 #   4. sudo nixos-rebuild switch --flake .#<hostname>
 #
-# ATTRIBUTE PATH — READ THIS BEFORE FILING A BUG
+# ATTRIBUTE PATH  -  READ THIS BEFORE FILING A BUG
 #   There is no top-level `pkgs.huggingface-cli`. Using it produces:
 #       error: attribute 'huggingface-cli' missing
 #
@@ -19,9 +19,9 @@
 #       nix search nixpkgs huggingface
 #
 #   If python312Packages is absent on your revision, python313Packages works
-#   identically — they ship the same CLI.
+#   identically  -  they ship the same CLI.
 #
-# EXAMPLE — download a quantized model after rebuilding
+# EXAMPLE  -  download a quantized model after rebuilding
 #   mkdir -p ~/models
 #   huggingface-cli download Qwen/Qwen2.5-Coder-7B-Instruct-GGUF \
 #     qwen2.5-coder-7b-instruct-q4_k_m.gguf \

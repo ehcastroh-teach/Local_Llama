@@ -3,7 +3,7 @@
 # Runs llama-server as a managed systemd service: starts on boot, restarts on
 # failure, logs to the journal.
 #
-# OPTIONAL. Skip this while you are still tuning flags — running llama-server by
+# OPTIONAL. Skip this while you are still tuning flags  -  running llama-server by
 # hand in a terminal is easier to iterate on. Adopt this once your configuration
 # has settled.
 #
@@ -11,7 +11,7 @@
 #   1. Place at nix/llama-server-service.nix in your NixOS config repo.
 #   2. Edit `modelPath` below to point at your downloaded .gguf file.
 #   3. Add ./nix/llama-server-service.nix to `imports` in configuration.nix.
-#      Keep ./nix/llama-cpp.nix imported too — this module needs that package.
+#      Keep ./nix/llama-cpp.nix imported too  -  this module needs that package.
 #   4. git add nix/llama-server-service.nix   (flakes ignore untracked files)
 #   5. sudo nixos-rebuild switch --flake .#<hostname>
 #
@@ -21,7 +21,7 @@
 #   curl http://localhost:8000/v1/models
 #
 # SECURITY
-#   This binds to 127.0.0.1 — reachable only from this machine. Changing the
+#   This binds to 127.0.0.1  -  reachable only from this machine. Changing the
 #   host to 0.0.0.0 exposes an unauthenticated inference endpoint to your
 #   network. Do that only deliberately, and put authentication in front of it.
 { pkgs, lib, ... }:
@@ -82,7 +82,7 @@ in
       # Model loading reads several GB from disk; don't let systemd give up early.
       TimeoutStartSec = "300s";
 
-      # Hardening. Relaxed where the NVIDIA stack requires it — the driver needs
+      # Hardening. Relaxed where the NVIDIA stack requires it  -  the driver needs
       # device nodes under /dev, so full device isolation is not available here.
       NoNewPrivileges = true;
       PrivateTmp = true;
