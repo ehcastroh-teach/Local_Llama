@@ -779,14 +779,12 @@ the NVIDIA driver requires.
 
 ## Contact and feedback
 
-These materials are actively maintained. Bug reports and suggestions belong on the relevant repository's issue tracker. For anything about the organization itself - new topics, collaboration, general feedback - reach out via contact@ehcastroh.me
+These materials are actively maintained. Bug reports and suggestions belong on the relevant repository's issue tracker. For anything about the organization itself - new topics, collaboration, general feedback - reach out via web site or LinkedIn.
 
 <div align="center">
   <img src="images/thumbnails/ehcastroh_teach_banner_flower.png" alt="ehcastroh" width="90" style="border-radius: 50%;" />
 
-  <a href="https://www.ehcastroh.me">ehcastroh.me</a> · <a href="https://www.linkedin.com/in/ehcastroh/">LinkedIn</a>
+  <a href="https://www.ehcastroh.me">Web</a> · <a href="https://www.linkedin.com/in/ehcastroh/">LinkedIn</a>
 </div>
 
 <br>
-
-<sub>Last updated: 2026-12-03</sub>
