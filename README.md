@@ -774,6 +774,13 @@ the NVIDIA driver requires.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors - the inference engine this guide configures
 - [Qwen2.5-Coder](https://huggingface.co/Qwen) by the Qwen team at Alibaba - the model used in all examples
 - [nixpkgs](https://github.com/NixOS/nixpkgs) contributors - for maintaining the llama.cpp and Python package sets
+- Licenses: llama.cpp is MIT licensed. Qwen2.5-Coder-7B-Instruct is Apache 2.0 per its Hugging Face model card; Qwen licenses depend on model size, so check the model card for any other size you use
+
+---
+
+## License
+
+Code is licensed under MIT (see `LICENSE`). Lesson text, diagrams and images are licensed under CC BY 4.0 (see `LICENSE-CONTENT`). Third-party data and materials stay under their original terms, noted in Credits.
 
 ---
 
