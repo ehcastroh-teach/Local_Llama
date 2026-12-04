@@ -10,6 +10,8 @@ Qwen2.5-Coder-7B at Q4_K_M quantization on an RTX 4070 (12 GB VRAM) reaches
 roughly 95 tokens/second. CPU-only fallback for the same model sits around 3-8
 tok/s, making throughput your primary signal that CUDA is actually engaged.
 
+Start at Step 1 (verify your GPU driver) in the walkthrough below; `CHEATSHEET.md` has the commands in short form. Requires NixOS with flakes and an NVIDIA GPU.
+
 ---
 
 ## Learning Objectives
